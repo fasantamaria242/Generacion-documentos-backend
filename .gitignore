@@ -1,0 +1,23 @@
+# Dependencias (se instalan con npm install)
+node_modules/
+
+# Variables de entorno: contienen claves. Solo se sube la plantilla .env.example
+.env
+.env.*
+!.env.example
+
+# Fotos subidas por los usuarios (datos, no código)
+uploads/
+
+# Registros y reportes
+*.log
+npm-debug.log*
+coverage/
+
+# Sistema operativo y editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
