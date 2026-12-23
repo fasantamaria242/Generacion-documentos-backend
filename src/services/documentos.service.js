@@ -51,6 +51,7 @@ const sinPrivados = ({ _motivos, ...resto }) => resto;
  * los trabajos son compartidos. Un documento sin trabajo es privado del autor.
  */
 function restringir(q, usuario) {
+  if (!usuario) return q.where('d.estado', 'enviado').whereNotNull('d.trabajo_id'); // visitante (DOCUMENTOS_PUBLICOS)
   if (usuario.rol === 'admin') return q;
   return q.where((w) =>
     w.where('d.usuario_id', usuario.id).orWhere((w2) => w2.where('d.estado', 'enviado').whereNotNull('d.trabajo_id')),

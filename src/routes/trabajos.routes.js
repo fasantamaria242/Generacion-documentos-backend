@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { autenticar, requerirRol } from '../middleware/auth.js';
+import { autenticar, autenticarLectura, requerirRol } from '../middleware/auth.js';
 import { validar } from '../middleware/validar.js';
 import * as c from '../controllers/trabajos.controller.js';
 import { paramId } from '../schemas/comunes.schemas.js';
@@ -8,6 +8,13 @@ import {
 } from '../schemas/trabajos.schemas.js';
 
 const router = Router();
+
+// Datos de los documentos enviados de un trabajo: públicos si DOCUMENTOS_PUBLICOS=true.
+router.get('/:id/personas', autenticarLectura, validar({ params: paramId }), c.personas);
+router.get('/:id/csv', autenticarLectura, validar({ params: paramId }), c.csv);
+router.get('/:id/fotos', autenticarLectura, validar({ params: paramId }), c.fotosZip);
+
+// El resto exige sesión.
 router.use(autenticar);
 
 router.get('/', validar({ query: esquemaListadoTrabajos }), c.listar);
@@ -20,10 +27,6 @@ router.post('/:id/solicitudes', validar({ params: paramId }), c.solicitarAcceso)
 router.get('/:id/solicitudes', requerirRol('admin'), validar({ params: paramId, query: esquemaFiltroSolicitudes }), c.listarSolicitudes);
 router.patch('/:id/solicitudes/:usuarioId', requerirRol('admin'), validar({ params: paramSolicitud, body: esquemaResolucion }), c.resolverSolicitud);
 
-// Cualquier usuario con sesión: los documentos enviados de un trabajo son compartidos.
-router.get('/:id/personas', validar({ params: paramId }), c.personas);
-router.get('/:id/csv', validar({ params: paramId }), c.csv);
-router.get('/:id/fotos', validar({ params: paramId }), c.fotosZip);
 router.get('/:id/miembros', validar({ params: paramId }), c.miembros);
 
 export default router;

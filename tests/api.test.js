@@ -258,7 +258,9 @@ test('flujo completo EER: fotos, validación al enviar y justificación', async 
   const sin = (await api().post('/api/auth/login').send({ correo: 'sin@test.cl', clave: 'claveSegura3' })).body;
   r = await api().get(`/api/fotos/${fotoId}/archivo`).set(auth(sin.accessToken));
   assert.equal(r.status, 200);
-  assert.equal((await api().get(`/api/fotos/${fotoId}/archivo`)).status, 401);
+  // Sin sesión también (DOCUMENTOS_PUBLICOS=true por defecto): el documento está enviado en un trabajo
+  assert.equal((await api().get(`/api/fotos/${fotoId}/archivo`)).status, 200);
+  assert.equal((await api().get(`/api/documentos/${docAna.id}`)).status, 200);
 });
 
 test('MINVU: habitabilidad sugerida por riesgos', async () => {
@@ -345,8 +347,8 @@ test('consulta pública: solo enviados y sin datos personales', async () => {
   assert.equal(r.body.total, 0, 'los borradores no son públicos');
   r = await api().get('/api/publico/tipos');
   assert.equal(r.body.datos.length, 6);
-  // Sin sesión nunca hay acceso; con sesión, según permisos
-  assert.equal(d.acceso, false);
+  // Documento de un trabajo: lo abre cualquiera, incluso sin sesión
+  assert.equal(d.acceso, true);
   r = await api().get('/api/publico/documentos?q=brasil').set(auth(admin.accessToken));
   assert.equal(r.body.datos[0].acceso, true);
   const sin = (await api().post('/api/auth/login').send({ correo: 'sin@test.cl', clave: 'claveSegura3' })).body;
@@ -381,7 +383,7 @@ test('consulta pública de trabajos y sus documentos', async () => {
   r = await api().get(`/api/publico/documentos?trabajoId=${trabajo.id}`);
   assert.equal(r.body.total, 1);
   assert.equal(r.body.datos[0].trabajo_id, trabajo.id);
-  assert.equal(r.body.datos[0].acceso, false, 'sin sesión no se abre');
+  assert.equal(r.body.datos[0].acceso, true, 'sin sesión también se abre');
   r = await api().get('/api/publico/trabajos?estado=cerrados');
   assert.equal(r.body.total, 0);
 });
@@ -391,14 +393,14 @@ test('personas de un trabajo, filtro por persona y CSV', async () => {
   let r = await api().get(`/api/trabajos/${trabajo.id}/personas`).set(auth(otro.accessToken));
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.datos, [{ id: ana.usuario.id, nombre: 'Ana Pérez', documentos: 1 }]);
-  assert.equal((await api().get(`/api/trabajos/${trabajo.id}/personas`)).status, 401);
+  assert.equal((await api().get(`/api/trabajos/${trabajo.id}/personas`)).status, 200, 'sin sesión también');
 
   r = await api().get(`/api/publico/documentos?trabajoId=${trabajo.id}&usuarioId=${otro.usuario.id}`).set(auth(otro.accessToken));
   assert.equal(r.body.total, 0);
   r = await api().get(`/api/publico/documentos?trabajoId=${trabajo.id}&usuarioId=${ana.usuario.id}`).set(auth(otro.accessToken));
   assert.equal(r.body.total, 1);
   r = await api().get(`/api/publico/documentos?trabajoId=${trabajo.id}&usuarioId=${otro.usuario.id}`);
-  assert.equal(r.body.total, 1, 'sin sesión se ignora el filtro por persona');
+  assert.equal(r.body.total, 0, 'el filtro por persona funciona sin sesión');
 
   r = await api().get(`/api/trabajos/${trabajo.id}/csv`).set(auth(otro.accessToken));
   assert.equal(r.status, 200);
@@ -418,7 +420,7 @@ test('personas de un trabajo, filtro por persona y CSV', async () => {
   assert.equal(valor('Columnas — Ubicación'), 'Piso 1, eje B');
   assert.ok(!enc.some((h) => /croquis|firma|foto de fachada/i.test(h)), 'sin fotos ni dibujos');
   assert.equal(valor('N° de fotos'), '3');
-  assert.equal((await api().get(`/api/trabajos/${trabajo.id}/csv`)).status, 401);
+  assert.equal((await api().get(`/api/trabajos/${trabajo.id}/csv`)).status, 200, 'CSV sin sesión');
 });
 
 /** Nombres de los archivos de un ZIP (lee el directorio central). */
@@ -450,7 +452,7 @@ test('ZIP con las fotos del trabajo, por dirección y tipo de foto', async () =>
     'Av. Brasil 1234, Valparaíso/Foto de la fachada/01.png',
     'LEAME.txt',
   ]);
-  assert.equal((await api().get(`/api/trabajos/${trabajo.id}/fotos`)).status, 401);
+  assert.equal((await api().get(`/api/trabajos/${trabajo.id}/fotos`)).status, 200, 'ZIP sin sesión');
   assert.equal((await api().get('/api/trabajos/00000000-0000-4000-8000-000000000000/fotos').set(auth(otro.accessToken))).status, 404);
 });
 
@@ -469,6 +471,13 @@ test('PDF del documento con el formato de la planilla', async () => {
   assert.equal((await api().get(`/api/documentos/${id}/pdf`).set(auth(otro.accessToken))).status, 200, 'otra cuenta descarga el PDF');
   const sinTrabajo = (await api().get('/api/documentos?q=Sin Trabajo').set(auth(admin.accessToken))).body.datos[0].id;
   assert.equal((await api().get(`/api/documentos/${sinTrabajo}/pdf`).set(auth((await api().post('/api/auth/login').send({ correo: 'tercera@test.cl', clave: 'claveSegura4' })).body.accessToken))).status, 404, 'sin trabajo: privado');
+  // Sin sesión: se descarga el de un trabajo, pero no el que no tiene trabajo; y no se puede buscar ni editar
+  assert.equal((await api().get(`/api/documentos/${id}/pdf`)).status, 200);
+  assert.equal((await api().get(`/api/documentos/${sinTrabajo}/pdf`)).status, 404);
+  assert.equal((await api().get(`/api/documentos/${sinTrabajo}`)).status, 404);
+  assert.equal((await api().get('/api/documentos')).status, 401);
+  assert.equal((await api().patch(`/api/documentos/${id}`).send({ respuestas: {} })).status, 401);
+  assert.equal((await api().get('/api/trabajos')).status, 401);
 });
 
 test('PDF sobre el formulario original (ATC-20 Rápida) con anexo', async () => {

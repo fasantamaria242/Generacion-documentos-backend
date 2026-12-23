@@ -1,5 +1,6 @@
 import { db } from '../db/knex.js';
 import { noEncontrado } from '../utils/errores.js';
+import { env } from '../config/env.js';
 
 const comoPatron = (t) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
@@ -9,8 +10,9 @@ const comoPatron = (t) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
  * dirección, comuna, clasificación, tipo de planilla, fecha y trabajo.
  * Nunca se exponen inspectores, respuestas, fotos ni datos de propietarios.
  *
- * Con sesión, `acceso` indica si el usuario puede abrir el documento completo
- * (y descargar su PDF): admin, autor, o cualquier usuario si el documento
+ * `acceso` indica si quien consulta puede abrir el documento completo
+ * (y descargar su PDF): admin, autor, o cualquiera (incluso sin sesión, si
+ * DOCUMENTOS_PUBLICOS=true) cuando el documento
  * pertenece a un trabajo (los trabajos son compartidos).
  */
 export async function buscar(f, usuario) {
@@ -19,8 +21,8 @@ export async function buscar(f, usuario) {
   if (f.comuna) base.whereILike('d.comuna', `%${f.comuna.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
   if (f.tipo) base.where('d.tipo', f.tipo);
   if (f.trabajoId) base.where('d.trabajo_id', f.trabajoId);
-  // Filtrar por inspector revela quién evaluó: solo con sesión.
-  if (f.usuarioId && usuario) base.where('d.usuario_id', f.usuarioId);
+  // Filtrar por inspector revela quién evaluó: con sesión, o si los documentos de trabajos son públicos.
+  if (f.usuarioId && (usuario || env.DOCUMENTOS_PUBLICOS)) base.where('d.usuario_id', f.usuarioId);
   if (f.color) base.where('d.color', f.color);
   if (f.desde) base.where('d.fecha_inspeccion', '>=', f.desde);
   if (f.hasta) base.where('d.fecha_inspeccion', '<', db.raw("?::date + interval '1 day'", [f.hasta]));
@@ -62,7 +64,7 @@ export async function estadisticas() {
 
 /** Columna `acceso` (booleano) según los permisos del usuario. */
 function accesoDe(usuario) {
-  if (!usuario) return db.raw('false as acceso');
+  if (!usuario) return db.raw(env.DOCUMENTOS_PUBLICOS ? '(d.trabajo_id is not null) as acceso' : 'false as acceso');
   if (usuario.rol === 'admin') return db.raw('true as acceso');
   return db.raw('(d.usuario_id = ? or d.trabajo_id is not null) as acceso', [usuario.id]);
 }

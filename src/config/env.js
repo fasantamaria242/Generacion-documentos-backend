@@ -32,6 +32,15 @@ const esquema = z.object({
     .default('true')
     .transform((v) => v === 'true'),
 
+  // Documentos ENVIADOS que pertenecen a un trabajo: con true cualquiera (incluso sin
+  // sesión) puede abrirlos, ver sus fotos y descargar PDF, CSV y ZIP desde
+  // "Consultar trabajos". Con false se exige iniciar sesión. Borradores y
+  // documentos sin trabajo siguen siendo privados en ambos casos.
+  DOCUMENTOS_PUBLICOS: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+
   // Fotos: por ahora en disco local. En Render el disco del servicio web se borra
   // en cada despliegue: antes de producción conecte un disco persistente o S3/R2.
   ALMACENAMIENTO: z.enum(['local']).default('local'),

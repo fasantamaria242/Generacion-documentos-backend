@@ -3,6 +3,7 @@ import { db } from '../db/knex.js';
 import { verificarAcceso } from '../utils/tokens.js';
 import { noAutorizado, prohibido } from '../utils/errores.js';
 import { estadoMembresia } from '../services/trabajos.service.js';
+import { env } from '../config/env.js';
 
 /**
  * Exige un token de acceso válido en `Authorization: Bearer <token>`.
@@ -77,4 +78,12 @@ export function requerirMiembro(obtenerTrabajoId) {
 export function autenticarOpcional(req, res, next) {
   if (!req.get('authorization')) return next();
   return autenticar(req, res, next);
+}
+
+/**
+ * Para leer documentos enviados de trabajos: sesión opcional si
+ * DOCUMENTOS_PUBLICOS=true; si no, obligatoria.
+ */
+export function autenticarLectura(req, res, next) {
+  return env.DOCUMENTOS_PUBLICOS ? autenticarOpcional(req, res, next) : autenticar(req, res, next);
 }
