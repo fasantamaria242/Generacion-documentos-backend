@@ -4,7 +4,8 @@ import { env } from '../config/env.js';
 import { validar } from '../middleware/validar.js';
 import { autenticarOpcional } from '../middleware/auth.js';
 import * as c from '../controllers/publico.controller.js';
-import { esquemaConsultaPublica } from '../schemas/publico.schemas.js';
+import { esquemaConsultaPublica, esquemaTrabajosPublicos } from '../schemas/publico.schemas.js';
+import { paramId } from '../schemas/comunes.schemas.js';
 import { noEncontrado } from '../utils/errores.js';
 
 /**
@@ -29,6 +30,8 @@ router.use(
 );
 
 router.get('/documentos', autenticarOpcional, validar({ query: esquemaConsultaPublica }), c.buscar);
+router.get('/trabajos', validar({ query: esquemaTrabajosPublicos }), c.trabajos);
+router.get('/trabajos/:id', validar({ params: paramId }), c.trabajo);
 router.get('/tipos', c.tipos);
 router.get('/estadisticas', c.estadisticas);
 

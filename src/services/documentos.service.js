@@ -2,7 +2,7 @@ import { db } from '../db/knex.js';
 import { buscarCampo, clasificar, describir } from '../plantillas/index.js';
 import { validarRespuestas, filasDe, esVisible } from '../plantillas/validador.js';
 import * as plantillas from './plantillas.service.js';
-import { estadoMembresia, trabajosAceptados } from './trabajos.service.js';
+import { unirse } from './trabajos.service.js';
 import { almacenamiento } from './almacenamiento.service.js';
 import { conflicto, noEncontrado, prohibido, solicitudInvalida } from '../utils/errores.js';
 
@@ -45,13 +45,15 @@ const sinPrivados = ({ _motivos, ...resto }) => resto;
 // Permisos
 // ---------------------------------------------------------------------------
 
-/** Lo que un usuario puede ver: admin todo; el resto lo propio y lo enviado en sus trabajos. */
+/**
+ * Lo que un usuario puede ver: admin todo; el resto lo propio (borradores
+ * incluidos) y cualquier documento ENVIADO que pertenezca a un trabajo, porque
+ * los trabajos son compartidos. Un documento sin trabajo es privado del autor.
+ */
 function restringir(q, usuario) {
   if (usuario.rol === 'admin') return q;
   return q.where((w) =>
-    w.where('d.usuario_id', usuario.id).orWhere((w2) =>
-      w2.where('d.estado', 'enviado').whereIn('d.trabajo_id', trabajosAceptados(usuario.id)),
-    ),
+    w.where('d.usuario_id', usuario.id).orWhere((w2) => w2.where('d.estado', 'enviado').whereNotNull('d.trabajo_id')),
   );
 }
 
@@ -63,15 +65,13 @@ async function obtenerParaEditar(id, usuario, trx = db) {
   return doc;
 }
 
+/** El trabajo debe existir y estar abierto; quien lo usa queda como miembro. */
 async function verificarTrabajo(trabajoId, usuario) {
   if (!trabajoId) return;
   const t = await db('trabajos').where({ id: trabajoId }).first();
   if (!t) throw noEncontrado('Trabajo no encontrado');
-  if (usuario.rol === 'admin') return;
-  const estado = await estadoMembresia(trabajoId, usuario.id);
-  if (!estado || estado === 'rechazado') {
-    throw prohibido('Para asociar el documento a un trabajo primero debe solicitar acceso');
-  }
+  if (!t.activo) throw conflicto('El trabajo está cerrado', 'TRABAJO_CERRADO');
+  await unirse(trabajoId, usuario.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -139,14 +139,11 @@ export async function actualizar(id, usuario, cambios) {
 /**
  * Envía el documento: exige planilla completa (incluidas las fotos obligatorias),
  * y, si la plantilla lo pide, justificación cuando la clasificación cambia.
- * El trabajo es opcional; si el documento tiene uno, la solicitud debe estar aceptada.
+ * El trabajo es opcional.
  */
 export async function enviar(id, usuario, { justificacion_clasificacion } = {}) {
   return db.transaction(async (trx) => {
     const doc = await obtenerParaEditar(id, usuario, trx);
-    if (doc.trabajo_id && usuario.rol !== 'admin' && (await estadoMembresia(doc.trabajo_id, usuario.id, trx)) !== 'aceptado') {
-      throw prohibido('Su solicitud al trabajo elegido aún no ha sido aceptada. Espere la aprobación o quite el trabajo para enviarlo sin él');
-    }
 
     const plantilla = await plantillas.obtener(doc.plantilla_id, trx);
     const fotos = await trx('fotos').where({ documento_id: id }).select('campo', 'referencia');

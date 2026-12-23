@@ -58,9 +58,8 @@ test('middleware de autenticación', async () => {
   assert.equal(r.body.usuario.nombre, 'Ana Pérez');
 });
 
-test('roles: un inspector no puede listar usuarios ni crear trabajos', async () => {
+test('roles: un inspector no puede listar usuarios', async () => {
   assert.equal((await api().get('/api/usuarios').set(auth(ana.accessToken))).status, 403);
-  assert.equal((await api().post('/api/trabajos').set(auth(ana.accessToken)).send({ nombre: 'X trabajo' })).status, 403);
   assert.equal((await api().get(`/api/usuarios/${beto.usuario.id}`).set(auth(ana.accessToken))).status, 403);
   assert.equal((await api().get(`/api/usuarios/${ana.usuario.id}`).set(auth(ana.accessToken))).status, 200);
 });
@@ -79,28 +78,33 @@ test('refresh con rotación y detección de reutilización', async () => {
   ana = (await api().post('/api/auth/login').send({ correo: 'ana@test.cl', clave: 'claveSegura1' })).body;
 });
 
-test('trabajos y solicitudes de acceso', async () => {
-  let r = await api().post('/api/trabajos').set(auth(admin.accessToken)).send({ nombre: 'Sismo Prueba 2026', fecha_evento: '2026-12-01' });
-  assert.equal(r.status, 201);
+test('trabajos abiertos: cualquier usuario los crea y todos los ven', async () => {
+  let r = await api().post('/api/trabajos').set(auth(ana.accessToken)).send({ nombre: 'Sismo Prueba 2026', fecha_evento: '2026-12-01', region: '', descripcion: '' });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
   trabajo = r.body.trabajo;
+  assert.equal(trabajo.creado_por, ana.usuario.id);
 
-  r = await api().post(`/api/trabajos/${trabajo.id}/solicitudes`).set(auth(ana.accessToken));
-  assert.equal(r.status, 201);
-  assert.equal(r.body.solicitud.estado, 'pendiente');
-  r = await api().post(`/api/trabajos/${trabajo.id}/solicitudes`).set(auth(ana.accessToken));
-  assert.equal(r.status, 409);
+  r = await api().post('/api/trabajos').set(auth(beto.accessToken)).send({ nombre: 'sismo prueba 2026' });
+  assert.equal(r.status, 409, 'nombre repetido (sin distinguir mayúsculas)');
 
+  r = await api().get('/api/trabajos').set(auth(beto.accessToken));
+  const visto = r.body.datos.find((t) => t.id === trabajo.id);
+  assert.equal(visto.creado_por_nombre, 'Ana Pérez');
+  assert.equal(visto.mi_estado, null);
+  assert.equal(visto.documentos, 0);
   r = await api().get('/api/trabajos').set(auth(ana.accessToken));
-  assert.equal(r.body.datos[0].mi_estado, 'pendiente');
+  assert.equal(r.body.datos.find((t) => t.id === trabajo.id).mi_estado, 'aceptado', 'el creador queda como miembro');
 
-  r = await api().get(`/api/trabajos/${trabajo.id}/solicitudes?estado=pendiente`).set(auth(admin.accessToken));
-  assert.equal(r.body.datos.length, 1);
+  // Editar: solo el creador o un admin
+  assert.equal((await api().patch(`/api/trabajos/${trabajo.id}`).set(auth(beto.accessToken)).send({ region: 'X' })).status, 403);
+  r = await api().patch(`/api/trabajos/${trabajo.id}`).set(auth(ana.accessToken)).send({ region: 'Valparaíso' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.trabajo.region, 'Valparaíso');
 
-  for (const u of [ana, beto]) {
-    if (u === beto) await api().post(`/api/trabajos/${trabajo.id}/solicitudes`).set(auth(beto.accessToken));
-    r = await api().patch(`/api/trabajos/${trabajo.id}/solicitudes/${u.usuario.id}`).set(auth(admin.accessToken)).send({ estado: 'aceptado' });
-    assert.equal(r.status, 200);
-  }
+  // Beto se une al usar el trabajo en un documento
+  r = await api().post('/api/documentos').set(auth(beto.accessToken)).send({ codigo: codigo(), tipo: 'EER', trabajo_id: trabajo.id });
+  assert.equal(r.status, 201);
+  await api().delete(`/api/documentos/${r.body.documento.id}`).set(auth(beto.accessToken));
 
   r = await api().get('/api/usuarios/me/companeros').set(auth(ana.accessToken));
   assert.equal(r.body.datos.length, 1);
@@ -153,7 +157,7 @@ test('tipos de planilla disponibles', async () => {
   assert.ok(def.body.plantilla.definicion.secciones.length >= 12);
 });
 
-test('sin trabajo: se puede crear y enviar; con trabajo, solo si la solicitud está aceptada', async () => {
+test('sin trabajo: se puede crear y enviar; con trabajo, cualquiera puede usarlo', async () => {
   const sin = (await api().post('/api/auth/registro').send({ nombre: 'Sin Trabajo', correo: 'sin@test.cl', clave: 'claveSegura3' })).body;
   let r = await api().post('/api/documentos').set(auth(sin.accessToken)).send({ codigo: codigo(), tipo: 'EER', respuestas: { direccion: 'Calle 1' } });
   assert.equal(r.status, 201);
@@ -176,9 +180,10 @@ test('sin trabajo: se puede crear y enviar; con trabajo, solo si la solicitud es
   assert.equal(r.body.documento.estado, 'enviado');
   assert.equal(r.body.documento.trabajo_id, null);
 
-  // Sin solicitud no puede asociarse a un trabajo
+  // Cualquier usuario puede asociar un documento a un trabajo abierto
   r = await api().post('/api/documentos').set(auth(sin.accessToken)).send({ codigo: codigo(), tipo: 'EER', trabajo_id: trabajo.id });
-  assert.equal(r.status, 403);
+  assert.equal(r.status, 201);
+  await api().delete(`/api/documentos/${r.body.documento.id}`).set(auth(sin.accessToken));
 });
 
 test('validación de respuestas contra la plantilla', async () => {
@@ -246,13 +251,14 @@ test('flujo completo EER: fotos, validación al enviar y justificación', async 
   r = await api().patch(`/api/documentos/${docAna.id}`).set(auth(ana.accessToken)).send({ respuestas: {} });
   assert.equal(r.status, 409);
 
-  // La foto se puede ver con sesión; sin acceso al documento, no
+  // Enviado en un trabajo: cualquier usuario con sesión ve sus fotos; sin sesión, no
   r = await api().get(`/api/fotos/${fotoId}/archivo`).set(auth(beto.accessToken));
   assert.equal(r.status, 200);
   assert.equal(r.headers['content-type'], 'image/png');
   const sin = (await api().post('/api/auth/login').send({ correo: 'sin@test.cl', clave: 'claveSegura3' })).body;
   r = await api().get(`/api/fotos/${fotoId}/archivo`).set(auth(sin.accessToken));
-  assert.equal(r.status, 404);
+  assert.equal(r.status, 200);
+  assert.equal((await api().get(`/api/fotos/${fotoId}/archivo`)).status, 401);
 });
 
 test('MINVU: habitabilidad sugerida por riesgos', async () => {
@@ -345,13 +351,107 @@ test('consulta pública: solo enviados y sin datos personales', async () => {
   assert.equal(r.body.datos[0].acceso, true);
   const sin = (await api().post('/api/auth/login').send({ correo: 'sin@test.cl', clave: 'claveSegura3' })).body;
   r = await api().get('/api/publico/documentos?q=brasil').set(auth(sin.accessToken));
-  assert.equal(r.body.datos[0].acceso, false);
+  assert.equal(r.body.datos[0].acceso, true, 'documento de un trabajo: lo abre cualquier usuario con sesión');
   r = await api().get('/api/publico/documentos?q=sin trabajo').set(auth(sin.accessToken));
   assert.equal(r.body.datos[0].acceso, true, 'el autor accede a su documento sin trabajo');
+  const tercero = (await api().post('/api/auth/registro').send({ nombre: 'Tercera Cuenta', correo: 'tercera@test.cl', clave: 'claveSegura4' })).body;
+  r = await api().get('/api/publico/documentos?q=sin trabajo').set(auth(tercero.accessToken));
+  assert.equal(r.body.datos[0].acceso, false, 'un documento sin trabajo es privado del autor');
   r = await api().get('/api/publico/documentos').set(auth('token-malo'));
   assert.equal(r.status, 401);
   r = await api().get('/api/publico/estadisticas');
   assert.equal(r.body.porColor.rojo, 1);
+});
+
+test('consulta pública de trabajos y sus documentos', async () => {
+  let r = await api().get('/api/publico/trabajos?q=sismo prueba');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.total, 1);
+  const t = r.body.datos[0];
+  assert.equal(t.id, trabajo.id);
+  assert.equal(t.total, 1);
+  assert.deepEqual(t.porColor, { verde: 0, amarillo: 0, naranja: 0, rojo: 1 });
+  assert.equal(t.fecha_evento, '2026-12-01');
+  for (const privado of ['creado_por', 'creado_por_nombre', 'miembros']) assert.equal(t[privado], undefined, privado);
+
+  r = await api().get(`/api/publico/trabajos/${trabajo.id}`);
+  assert.equal(r.body.trabajo.nombre, 'Sismo Prueba 2026');
+  assert.equal((await api().get('/api/publico/trabajos/00000000-0000-4000-8000-000000000000')).status, 404);
+
+  r = await api().get(`/api/publico/documentos?trabajoId=${trabajo.id}`);
+  assert.equal(r.body.total, 1);
+  assert.equal(r.body.datos[0].trabajo_id, trabajo.id);
+  assert.equal(r.body.datos[0].acceso, false, 'sin sesión no se abre');
+  r = await api().get('/api/publico/trabajos?estado=cerrados');
+  assert.equal(r.body.total, 0);
+});
+
+test('personas de un trabajo, filtro por persona y CSV', async () => {
+  const otro = (await api().post('/api/auth/login').send({ correo: 'sin@test.cl', clave: 'claveSegura3' })).body;
+  let r = await api().get(`/api/trabajos/${trabajo.id}/personas`).set(auth(otro.accessToken));
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.datos, [{ id: ana.usuario.id, nombre: 'Ana Pérez', documentos: 1 }]);
+  assert.equal((await api().get(`/api/trabajos/${trabajo.id}/personas`)).status, 401);
+
+  r = await api().get(`/api/publico/documentos?trabajoId=${trabajo.id}&usuarioId=${otro.usuario.id}`).set(auth(otro.accessToken));
+  assert.equal(r.body.total, 0);
+  r = await api().get(`/api/publico/documentos?trabajoId=${trabajo.id}&usuarioId=${ana.usuario.id}`).set(auth(otro.accessToken));
+  assert.equal(r.body.total, 1);
+  r = await api().get(`/api/publico/documentos?trabajoId=${trabajo.id}&usuarioId=${otro.usuario.id}`);
+  assert.equal(r.body.total, 1, 'sin sesión se ignora el filtro por persona');
+
+  r = await api().get(`/api/trabajos/${trabajo.id}/csv`).set(auth(otro.accessToken));
+  assert.equal(r.status, 200);
+  assert.match(r.headers['content-type'], /text\/csv/);
+  assert.match(r.headers['content-disposition'], /Sismo_Prueba_2026_documentos\.csv/);
+  const texto = r.text;
+  assert.ok(texto.startsWith('\uFEFF'), 'BOM para Excel');
+  const lineas = texto.slice(1).trim().split('\r\n');
+  assert.equal(lineas.length, 2, 'encabezado + 1 documento');
+  const enc = lineas[0].split(';');
+  const fila = lineas[1].split(';');
+  const valor = (titulo) => fila[enc.findIndex((h) => h.includes(titulo))];
+  assert.equal(valor('Inspector'), 'Ana Pérez');
+  assert.equal(valor('Dirección'), 'Av. Brasil 1234');
+  assert.equal(valor('Latitud'), '-33,04');
+  assert.equal(valor('Columnas'), 'Severo');
+  assert.equal(valor('Columnas — Ubicación'), 'Piso 1, eje B');
+  assert.ok(!enc.some((h) => /croquis|firma|foto de fachada/i.test(h)), 'sin fotos ni dibujos');
+  assert.equal(valor('N° de fotos'), '3');
+  assert.equal((await api().get(`/api/trabajos/${trabajo.id}/csv`)).status, 401);
+});
+
+/** Nombres de los archivos de un ZIP (lee el directorio central). */
+function entradasZip(buf) {
+  let fin = buf.length - 22;
+  while (fin >= 0 && buf.readUInt32LE(fin) !== 0x06054b50) fin--;
+  const total = buf.readUInt16LE(fin + 10);
+  let pos = buf.readUInt32LE(fin + 16);
+  const nombres = [];
+  for (let i = 0; i < total; i++) {
+    const largo = buf.readUInt16LE(pos + 28);
+    nombres.push(buf.toString('utf8', pos + 46, pos + 46 + largo));
+    pos += 46 + largo + buf.readUInt16LE(pos + 30) + buf.readUInt16LE(pos + 32);
+  }
+  return nombres;
+}
+
+test('ZIP con las fotos del trabajo, por dirección y tipo de foto', async () => {
+  const otro = (await api().post('/api/auth/login').send({ correo: 'sin@test.cl', clave: 'claveSegura3' })).body;
+  const r = await api().get(`/api/trabajos/${trabajo.id}/fotos`).set(auth(otro.accessToken)).buffer(true).parse((res, cb) => {
+    const partes = []; res.on('data', (d) => partes.push(d)); res.on('end', () => cb(null, Buffer.concat(partes)));
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers['content-type'], 'application/zip');
+  assert.match(r.headers['content-disposition'], /Sismo_Prueba_2026_fotos\.zip/);
+  assert.deepEqual(entradasZip(r.body).sort(), [
+    'Av. Brasil 1234, Valparaíso/Croquis (dibujo libre)/01.png',
+    'Av. Brasil 1234, Valparaíso/Elementos estructurales - Daño por elemento/Columnas 01.png',
+    'Av. Brasil 1234, Valparaíso/Foto de la fachada/01.png',
+    'LEAME.txt',
+  ]);
+  assert.equal((await api().get(`/api/trabajos/${trabajo.id}/fotos`)).status, 401);
+  assert.equal((await api().get('/api/trabajos/00000000-0000-4000-8000-000000000000/fotos').set(auth(otro.accessToken))).status, 404);
 });
 
 test('PDF del documento con el formato de la planilla', async () => {
@@ -365,8 +465,10 @@ test('PDF del documento con el formato de la planilla', async () => {
   assert.match(r.headers['content-disposition'], /EER_av_brasil_1234_2026-12-02\.pdf/);
   assert.equal(r.body.subarray(0, 5).toString(), '%PDF-');
   assert.ok(r.body.length > 3000);
-  const sinAcceso = (await api().post('/api/auth/login').send({ correo: 'sin@test.cl', clave: 'claveSegura3' })).body;
-  assert.equal((await api().get(`/api/documentos/${id}/pdf`).set(auth(sinAcceso.accessToken))).status, 404);
+  const otro = (await api().post('/api/auth/login').send({ correo: 'sin@test.cl', clave: 'claveSegura3' })).body;
+  assert.equal((await api().get(`/api/documentos/${id}/pdf`).set(auth(otro.accessToken))).status, 200, 'otra cuenta descarga el PDF');
+  const sinTrabajo = (await api().get('/api/documentos?q=Sin Trabajo').set(auth(admin.accessToken))).body.datos[0].id;
+  assert.equal((await api().get(`/api/documentos/${sinTrabajo}/pdf`).set(auth((await api().post('/api/auth/login').send({ correo: 'tercera@test.cl', clave: 'claveSegura4' })).body.accessToken))).status, 404, 'sin trabajo: privado');
 });
 
 test('PDF sobre el formulario original (ATC-20 Rápida) con anexo', async () => {

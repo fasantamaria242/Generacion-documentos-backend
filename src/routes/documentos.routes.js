@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { autenticar, requerirMiembro } from '../middleware/auth.js';
+import { autenticar } from '../middleware/auth.js';
 import { validar } from '../middleware/validar.js';
 import { recibirImagen } from '../middleware/subida.js';
 import * as c from '../controllers/documentos.controller.js';
@@ -14,7 +14,7 @@ router.use(autenticar);
 // Búsqueda (por usuario, tipo, fecha y más) e informes
 router.get('/', validar({ query: esquemaBusquedaDocumentos }), c.buscar);
 router.get('/autores', c.autores);
-router.get('/resumen', validar({ query: esquemaResumen }), requerirMiembro((req) => req.datos.query.trabajoId), c.resumen);
+router.get('/resumen', validar({ query: esquemaResumen }), c.resumen);
 
 // Ciclo de vida: borrador → enviado
 router.post('/', validar({ body: esquemaNuevoDocumento }), c.crear);

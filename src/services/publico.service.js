@@ -1,5 +1,7 @@
 import { db } from '../db/knex.js';
-import { trabajosAceptados } from './trabajos.service.js';
+import { noEncontrado } from '../utils/errores.js';
+
+const comoPatron = (t) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
 /**
  * Consulta pública del estado de las edificaciones.
@@ -8,13 +10,17 @@ import { trabajosAceptados } from './trabajos.service.js';
  * Nunca se exponen inspectores, respuestas, fotos ni datos de propietarios.
  *
  * Con sesión, `acceso` indica si el usuario puede abrir el documento completo
- * (y descargar su PDF): admin, autor o miembro aceptado del trabajo.
+ * (y descargar su PDF): admin, autor, o cualquier usuario si el documento
+ * pertenece a un trabajo (los trabajos son compartidos).
  */
 export async function buscar(f, usuario) {
   const base = db('documentos as d').where('d.estado', 'enviado');
   if (f.q) base.whereILike('d.direccion', `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
   if (f.comuna) base.whereILike('d.comuna', `%${f.comuna.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
   if (f.tipo) base.where('d.tipo', f.tipo);
+  if (f.trabajoId) base.where('d.trabajo_id', f.trabajoId);
+  // Filtrar por inspector revela quién evaluó: solo con sesión.
+  if (f.usuarioId && usuario) base.where('d.usuario_id', f.usuarioId);
   if (f.color) base.where('d.color', f.color);
   if (f.desde) base.where('d.fecha_inspeccion', '>=', f.desde);
   if (f.hasta) base.where('d.fecha_inspeccion', '<', db.raw("?::date + interval '1 day'", [f.hasta]));
@@ -25,7 +31,7 @@ export async function buscar(f, usuario) {
     .leftJoin('trabajos as t', 't.id', 'd.trabajo_id')
     .select(
       'd.id', 'd.direccion', 'd.comuna', 'd.fecha_inspeccion', 'd.color', 'd.clasificacion_final', 'd.tipo',
-      'd.latitud', 'd.longitud', 't.nombre as trabajo_nombre',
+      'd.latitud', 'd.longitud', 'd.trabajo_id', 't.nombre as trabajo_nombre',
       db.raw("p.definicion->>'nombreCorto' as tipo_nombre"),
       db.raw('p.definicion as _def'),
       accesoDe(usuario),
@@ -58,5 +64,49 @@ export async function estadisticas() {
 function accesoDe(usuario) {
   if (!usuario) return db.raw('false as acceso');
   if (usuario.rol === 'admin') return db.raw('true as acceso');
-  return db.raw('coalesce(d.usuario_id = ? or d.trabajo_id in ?, false) as acceso', [usuario.id, trabajosAceptados(usuario.id)]);
+  return db.raw('(d.usuario_id = ? or d.trabajo_id is not null) as acceso', [usuario.id]);
+}
+
+// ---------------------------------------------------------------------------
+// Trabajos (consulta pública): datos del trabajo y conteo de edificaciones
+// evaluadas por color. Nunca se exponen los usuarios que participan.
+// ---------------------------------------------------------------------------
+
+const CONTEOS = [
+  db.raw("(select count(*)::int from documentos d where d.trabajo_id = t.id and d.estado = 'enviado') as total"),
+  ...['verde', 'amarillo', 'naranja', 'rojo'].map((c) =>
+    db.raw(`(select count(*)::int from documentos d where d.trabajo_id = t.id and d.estado = 'enviado' and d.color = '${c}') as ${c}`),
+  ),
+  db.raw("(select max(d.fecha_inspeccion) from documentos d where d.trabajo_id = t.id and d.estado = 'enviado') as ultima_inspeccion"),
+];
+
+const CAMPOS_TRABAJO = [
+  't.id', 't.nombre', 't.descripcion', 't.region', 't.activo', 't.created_at',
+  db.raw("to_char(t.fecha_evento, 'YYYY-MM-DD') as fecha_evento"),
+];
+
+const conColores = ({ verde, amarillo, naranja, rojo, ...t }) => ({ ...t, porColor: { verde, amarillo, naranja, rojo } });
+
+export async function trabajos(f) {
+  const base = db('trabajos as t');
+  if (f.q) {
+    const patron = comoPatron(f.q);
+    base.where((w) => w.whereILike('t.nombre', patron).orWhereILike('t.region', patron).orWhereILike('t.descripcion', patron));
+  }
+  if (f.estado === 'abiertos') base.where('t.activo', true);
+  if (f.estado === 'cerrados') base.where('t.activo', false);
+
+  const [{ total }] = await base.clone().count({ total: '*' });
+  const filas = await base
+    .select(...CAMPOS_TRABAJO, ...CONTEOS)
+    .orderBy([{ column: 't.activo', order: 'desc' }, { column: 't.created_at', order: 'desc' }])
+    .limit(f.porPagina)
+    .offset((f.pagina - 1) * f.porPagina);
+  return { datos: filas.map(conColores), total: Number(total), pagina: f.pagina, porPagina: f.porPagina };
+}
+
+export async function trabajo(id) {
+  const fila = await db('trabajos as t').where('t.id', id).first(...CAMPOS_TRABAJO, ...CONTEOS);
+  if (!fila) throw noEncontrado('Trabajo no encontrado');
+  return conColores(fila);
 }
